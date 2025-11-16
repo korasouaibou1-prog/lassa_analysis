@@ -1,0 +1,846 @@
+---
+title: "lassa_fever"
+author: "Kora"
+date: "2025-09-27"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+Lassa fever, first identified in Nigeria in 1969, is an acute viral hemorrhagic illness caused by the Lassa virus, primarily transmitted through contact with infected rodents and contaminated materials. It is endemic in parts of West Africa, including Nigeria, where periodic outbreaks occur predominantly during the dry season. Despite ongoing control efforts, Lassa fever remains a major public health challenge with significant morbidity and mortality.
+
+This study aims to analyze the spatial and temporal distribution of Lassa fever cases reported across Nigerian states over a ten-year period (2015-2024). The analysis integrates epidemiological data from the Nigeria Centre for Disease Control (NCDC), bioclimatic variables from TerraClim, and demographic information from WorldPop. By applying spatial statistical methods and modeling techniques, the study seeks to identify spatial patterns, autocorrelation, and key environmental and population drivers influencing the spread of Lassa fever in Nigeria. The findings intend to support targeted public health interventions and improve disease surveillance systems.
+
+```{r, echo=FALSE}
+# --- Load libraries ----
+library(readxl)    # to read Excel files
+library(dplyr)     # data manipulation
+library(tidyr)     # reshape data
+library(ggplot2)   # visualization
+library(zoo)       # interpolation na.approx
+library(sf)        # spatial data handling
+library(spdep)     # spatial autocorrelation
+library(tibble)    # safer tibbles
+library(spatialreg)   # Spatial regression
+library(leaflet)      # Interactive maps
+library(ggplot2)      # Visualization
+library(plotly)       # Interactive plots
+      
+library(viridis)      # Color scales
+library(corrplot)     # Correlation matrices
+library(patchwork)    # Plot combining
+library(reshape2)
+
+```
+
+```{r}
+
+# Load necessary libraries
+library(readxl)    # To read Excel files
+library(dplyr)     # For data manipulation
+library(sf)        # For handling spatial data
+
+# Import the Excel file containing Lassa fever data
+lassa_data <- read_excel("lassa_complet.xlsx")
+
+# Check the structure of the imported data to understand column types and preview data
+str(lassa_data)
+
+# Display unique values in the 'state' column to inspect and identify inconsistencies
+unique(lassa_data$state)
+
+# Sum all missing values across 'lassa_data' then create a frequency table of that sum (usually just one number)
+table(sum(is.na(lassa_data)))
+
+```
+
+**Descriptive statistics**
+
+```{r}
+# Select only the numeric variables from the dataframe 'lassa_data'
+numeric_vars <- lassa_data %>% dplyr::select(where(is.numeric))
+
+# Display a summary (min, max, median, mean, quartiles) of the selected numeric variables
+summary(numeric_vars)
+
+# Initialize a numeric vector to store standard deviations
+sd_values <- numeric(length = length(names(numeric_vars)))
+names(sd_values) <- names(numeric_vars) # name the vector elements
+ #Loop over each numeric variable name
+for (i in seq_along(names(numeric_vars))) {
+  var <- names(numeric_vars)[i]
+  
+
+  # Calculate the standard deviation of the variable (ignore NA values)
+  sd_values[var] <- sd(numeric_vars[[var]], na.rm = TRUE)
+  
+  # Print the variable name, Shapiro p-value, and standard deviation
+  cat("Variable:", var, 
+      
+      "- SD:", round(sd_values[var], 4), "\n")
+}
+# Calculate the total sum of Lassa fever cases using the 'Cases' column
+Total_Cases = sum(lassa_data$Cases)
+
+# Print the total number of Lassa fever cases to the console
+print(Total_Cases)
+
+```
+
+```{r}
+# Loop over each numeric variable name in the dataframe 'numeric_vars'
+for (var in names(numeric_vars)) {
+  # Create and display a histogram for the current variable from 'lassa_data'
+  print(
+    ggplot(lassa_data, aes_string(x = var)) +  # Specify the variable on the x-axis using aes_string to handle the variable name as a string
+      geom_histogram(binwidth = 1,             # Set the width of histogram bins to 1
+                     color = "black",          # Set the outline color of the bars to black
+                     fill = "skyblue") +       # Fill the bars with a light blue color
+      ggtitle(paste("Histogram of", var))     # Add a title indicating the variable name
+  )
+}
+
+```
+
+```{r}
+# Initialize an empty list to store Shapiro test results
+shapiro_results <- list()
+
+# Loop over each numeric variable name in numeric_vars
+for (var in names(numeric_vars)) {
+  # Perform the Shapiro-Wilk test on the current variable
+  test <- shapiro.test(numeric_vars[[var]])
+  
+  # Store the test result in the list with the variable name as the key
+  shapiro_results[[var]] <- test
+  
+  # Print the variable name and the p-value of the Shapiro test
+  cat("Variable:", var, "- Shapiro-Wilk p-value:", test$p.value, "\n")
+}
+
+# Optionally, you can inspect the full test results for each variable in shapiro_results
+
+```
+
+The average population density in Nigeria over the last decade was approximately 442.41 ± 531.36 persons per km². However, this density varies widely among states, ranging from 46.43 to 3359.41 persons per km². The median density (248.02 per km²) differs from the mean, indicating an asymmetric distribution. This asymmetry is confirmed by the Shapiro-Wilk normality test with a p-value less than 0.001, suggesting the mean is less representative. Half of the states have population densities between 142.14 and 593.52 per km².
+
+During the same period, Nigeria recorded a total of 7,038 cases of Lassa fever. The average incidence was 0.40 cases per 100,000 inhabitants. Some states reported no cases, while others experienced incidences ranging from 0 up to 8.75 per 100,000. The median incidence (0.016) is distinct from the mean, reinforcing the non-normal distribution of cases (Shapiro p \< 0.001). Fifty percent of states reported incidences between 0 and 0.096 per 100,000.
+
+The average number of physicians was 1.70 per 10,000 persons, varying from 0.19 to 9.17 between states. The distribution appears uneven, with a median of 1.12 contrasting the mean. The Shapiro-Wilk test confirms this inequality (p \< 0.001). Half of the states have between 0.66 and 2.21 physicians per 10,000 inhabitants.
+
+Concerning climate variables, the mean annual temperature (BIO1) was 27.32 ± 0.76°C, ranging from 25.30 to 29.42°C, with half the states experiencing temperatures between 26.90 and 27.75°C. Average annual rainfall (BIO12) was 1230.1 ± 692.5 mm, varying from 350.9 to 4357.7 mm, with the interquartile range from 941 to 1704.8 mm.
+
+**Temporal analysis**
+
+```{r}
+# Group the dataset by 'Year'
+temporal_analysis <- lassa_data %>%
+  group_by(Year) %>%
+  summarise(
+    # Calculate the total number of Lassa fever cases for each year
+    Total_Cases = sum(Cases),
+    # Calculate the average incidence (cases per 100,000 people) for each year
+    Mean_Incidence = mean(Incidence_per_100k),
+    # Count the number of unique states that reported cases in each year
+    States_Reported = n_distinct(state)
+  )
+
+# Print a heading before displaying the summary table
+cat("\nTemporal analysis:\n")
+
+# Display the summarized temporal table with total cases, mean incidence, and reporting states per year
+print(temporal_analysis)
+
+```
+
+```{r}
+# # Convert the variable 'Year' from a factor to numeric to plot it correctly on the x-axis
+temporal_analysis$Year <- as.numeric(as.character(temporal_analysis$Year))
+
+# Create a line plot with points to visualize the temporal trend of total Lassa fever cases
+p1 <- ggplot(temporal_analysis, aes(x = Year, y = Total_Cases)) +
+  geom_line(color = "steelblue", linewidth = 1.5) +  # Blue thick line showing the trend over years
+  geom_point(color = "darkred", size = 2) +         # Dark red points for each year
+  labs(
+    title = "Temporal Trend of Lassa Fever Cases in Nigeria (2015-2024)",  # Main title
+    x = "Year",                                                          # X-axis label
+    y = "Total Number of Cases"                                          # Y-axis label
+  ) +
+  theme_minimal()  # Minimal theme for better readability
+
+# Display the plot
+print(p1)
+
+```
+
+**Top affected states**
+
+```{r}
+# Group the dataframe 'lassa_data' by 'state' to perform state-wise aggregation
+top_states <- lassa_data %>%
+  group_by(state) %>%  # Group rows by state
+  summarise(
+    # Calculate the total sum of Lassa fever cases per state
+    Total_Cases = sum(Cases),
+    # Calculate the mean incidence of Lassa fever per 100,000 population per state, ignoring missing values (NA)
+    Mean_Incidence = mean(Incidence_per_100k, na.rm = TRUE)
+  ) %>%
+  # Arrange the resulting summary table in descending order of total cases to identify most affected states first
+  arrange(desc(Total_Cases))
+
+# Print a header in the console to indicate the output that follows
+cat("\nTop 10 most affected states:\n")
+
+# Display the first 10 rows of the sorted summary table showing the worst affected states
+print(head(top_states, 10))
+
+```
+
+From 2015 to 2024, the number of recorded Lassa fever cases in Nigeria has steadily increased. In 2015, a total of 28 cases were reported. The disease reached its first major peak in 2020 with 1,189 cases recorded. A decline was observed in 2021, with 510 cases noted. However, from 2022 to 2024, the number of cases has continuously risen, culminating in 1,309 cases in 2024. This trend highlights the endemic nature and growing burden of Lassa fever in Nigeria.
+
+The states of Ondo, Edo, Bauchi, Taraba, and Ebonyi have consistently reported the highest number of cases over recent years, with average incidences per 100,000 inhabitants of approximately 4.63, 4.49, 1.06, and 1.29 respectively. These hotspots underscore the spatial heterogeneity of the disease and the need for targeted public health interventions.
+
+**Correlation matrix**
+
+```{r}
+# Select key columns relevant for correlation analysis from the dataset
+cor_data <- lassa_data %>%
+  dplyr::select(Cases, Incidence_per_100k, Density_per_km2, Doctors_per_10k, BIO1, BIO4, BIO12, BIO15)
+
+# Compute the correlation matrix for the selected numeric variables using Pearson correlation by default
+cor_matrix <- cor(cor_data, use = "pairwise.complete.obs")  # use pairwise to handle missing data gracefully
+
+# Plot the correlation matrix visually using corrplot package
+corrplot(cor_matrix, method = "color", type = "upper",  # use colored tiles, upper triangle only
+         tl.col = "black", tl.srt = 45,                # label text color black and rotate at 45 degrees
+         title = "Correlation Matrix of Key Variables") # main title of the plot
+
+# Print the numeric correlation matrix to the console for precise values
+cat("\nCorrelation matrix:\n")
+print(cor_matrix)
+
+```
+
+All variables including population density, number of doctors, and bioclimatic indices BIO1, BIO4, BIO12, and BIO15 are very weakly correlated with the incidence of Lassa fever. This weak correlation reflects the complexity of the disease dynamics, which depend more heavily on specific ecological, social, and healthcare factors such as reservoir distribution, human behavior, and healthcare access. Therefore, these demographic and bioclimatic variables alone do not sufficiently explain the variation in incidence. A more nuanced approach, incorporating multi-level models and additional variables, would be necessary to better understand the spatial and temporal distribution of Lassa fever.
+
+**Spatial analysis**
+
+```{r}
+# 1. Load required packages
+library(sf)          # For handling spatial data (shapefiles, spatial transformations)
+library(dplyr)       # For data manipulation and pipe operations
+library(stringi)     # For string processing (cleaning text)
+library(ggplot2)     # For data visualization and plotting
+
+# 2. Load the Nigeria States shapefile (ADM1 level)
+shp <- sf::st_read("geoBoundaries-NGA-ADM1.shp", quiet = TRUE)  # Read shapefile quietly
+
+# Check coordinate reference system (CRS) of the shapefile to ensure spatial accuracy
+st_crs(shp)
+
+# 3. Define a function 'clean_name' to standardize state names by:
+# - converting to lowercase,
+# - removing accents,
+# - replacing special characters with spaces,
+# - removing extra whitespace
+clean_name <- function(x) {
+  x %>%
+    tolower() %>%
+    stri_trans_general("Latin-ASCII") %>%  # Remove accents and diacritics
+    gsub("[^a-z0-9]", " ", .) %>%          # Replace non-alphanumeric with space
+    gsub("\\s+", " ", .) %>%                # Collapse multiple spaces to one
+    trimws()                               # Trim leading/trailing spaces
+}
+
+# 4. Apply the cleaning function to state names in the shapefile and in lassa_data to ensure consistency for joining
+shp <- shp %>%
+  mutate(state = clean_name(shapeName))    # Create cleaned 'state' column in shp data
+
+lassa_data <- lassa_data %>%
+  mutate(state = clean_name(state))        # Clean 'state' names in lassa_data too
+
+# 5. Verify coverage: check if all states in lassa_data exist in the shapefile
+states_keep <- unique(lassa_data$state)
+missing_states <- setdiff(states_keep, unique(shp$state))
+
+if (length(missing_states) > 0) {
+  warning("States missing from shapefile: ", paste(missing_states, collapse = ", "))  # Warn if any states missing
+} else {
+  message("✅ All states in the data panel are present in the shapefile.")              # Confirm all matched
+}
+
+# 6. Calculate mean values of incidence and covariates per state for later spatial mapping
+lassa_means <- lassa_data %>%
+  group_by(state) %>%
+  summarise(
+    mean_dens = mean(Density_per_km2, na.rm = TRUE),
+    mean_inc = mean(Incidence_per_100k, na.rm = TRUE),
+    mean_BIO1 = mean(BIO1, na.rm = TRUE),
+    mean_BIO4 = mean(BIO4, na.rm = TRUE),
+    mean_BIO12 = mean(BIO12, na.rm = TRUE),
+    mean_BIO15 = mean(BIO15, na.rm = TRUE)
+  )
+
+# 7. Join the lassa_means summary with the shapefile to create a spatial dataframe with covariates attached
+shp_joined <- shp %>%
+  left_join(lassa_means, by = "state")
+
+# 8. Project the joined shapefile to UTM zone 32N projection suitable for Nigeria for spatial analyses
+shp_joined <- st_transform(shp_joined, 32632)  # EPSG code 32632
+
+# Calculate centroids of each state polygon (useful for plotting labels or extracting coordinates)
+centroids <- st_centroid(shp_joined)
+coords <- st_coordinates(centroids)
+
+# 9. Visualize the mean incidence per state using ggplot2 with plasma color scale
+ggplot(shp_joined) +
+  geom_sf(aes(fill = mean_inc), color = "white", size = 0.2) +             # Map filled by mean incidence
+  scale_fill_viridis_c(option = "plasma", na.value = "grey90") +           # Viridis plasma palette for clarity
+  labs(
+    title = "Mean Lassa Fever Incidence by State (Nigeria)",
+    fill = "Incidence /100k"
+  ) +
+  theme_minimal() +                                                        # Minimal clean theme
+  theme(
+    plot.title = element_text(hjust = 0.5, face = "bold"),                # Center and bold title
+    legend.position = "right"                                              # Legend on right side
+  )
+
+# 10. Create neighborhood list of spatial weights based on queen contiguity (sharing an edge or vertex)
+nb <- spdep::poly2nb(shp_joined, queen = TRUE)
+
+# 11. Construct spatial weights object in row-standardized style "W" from neighborhood list for spatial modeling
+lw <- spdep::nb2listw(nb, style = "W")
+
+```
+
+**Maps**
+
+```{r}
+# Plotting the map using ggplot2 and simple features data
+ggplot(shp_joined) +
+  geom_sf(aes(fill = mean_inc)) +           # Draw state polygons and fill colors based on mean_incidence
+  scale_fill_viridis_c(option = "plasma") +# Use Viridis color scale 'plasma' for continuous color mapping
+  ggtitle("Mean Lassa Fever Incidence per 100k (2015-2024)") +  # Title for the map
+  theme_minimal()                           # Use minimal clean theme for better readability without distractions
+
+```
+
+ss
+
+```{r}
+
+# Global Moran's I Test for Spatial Autocorrelation on mean incidence
+moran_res <- spdep::moran.test(shp_joined$mean_inc, lw)  
+# Displays the test results including Moran's I statistic, Z-score, and p-value
+
+# Global Moran's I Test on mean population density
+moran_res_dens <- spdep::moran.test(shp_joined$mean_dens, lw)  
+# Displays result including Moran's I, Z-score, and p-value
+
+# Global Moran's I Test on mean BIO1 variable (bioclimatic)
+moran_res_BIO1 <- spdep::moran.test(shp_joined$mean_BIO1, lw)  
+# Displays result including Moran's I, Z-score, and p-value
+
+# Global Moran's I Test on mean BIO4 variable
+moran_res_BIO4 <- spdep::moran.test(shp_joined$mean_BIO4, lw)  
+# Displays result including Moran's I, Z-score, and p-value
+
+# Global Moran's I Test on mean BIO12 variable (rainfall)
+moran_res_BIO12 <- spdep::moran.test(shp_joined$mean_BIO12, lw)  
+# Displays result including Moran's I, Z-score, and p-value
+
+# Global Moran's I Test on mean BIO15 variable (seasonality)
+moran_res_BIO15 <- spdep::moran.test(shp_joined$mean_BIO15, lw)  
+# Displays result including Moran's I, Z-score, and p-value
+
+# Local Moran's I calculation to identify local pockets/clusters of spatial autocorrelation for mean incidence
+local_m <- spdep::localmoran(shp_joined$mean_inc, lw)
+
+# Inspect column names of the local Moran's I output to understand statistics present
+colnames(local_m)
+# Typical columns: "Ii" (local stat), "E.Ii" (expectation), "Var.Ii" (variance), "Z.Ii" (Z-score), "Pr(z != E(Ii))" (p-value)
+
+# Safely extract relevant local Moran's I statistics into the spatial dataframe
+shp_joined$Ii      <- local_m[, "Ii"]    # Local Moran's I statistic for each polygon
+shp_joined$Z_Ii    <- local_m[, "Z.Ii"]  # Standardized Z-score of local Moran's I
+shp_joined$p_value <- local_m[, "Pr(z != E(Ii))"]  # P-value associated with local test
+
+```
+
+The Moran's I test is significant with a value of 0.14 and a p-value of 0.02. This indicates that there is spatial autocorrelation. The incidence of Lassa fever in a given region affects its neighboring regions. This test is also significant and positive for population density, BIO1, BIO4, BIO12, and BIO15 with p-values less than 0.001, indicating that the values of each of these variables for each state are similar among neighboring states.﻿
+
+```{r}
+# Extract only the attribute data table without the geometry column
+state_pvalues <- shp_joined %>%
+  sf::st_drop_geometry() %>%                  # Remove spatial geometry, keep only attribute table
+  dplyr::select(shapeName, p_value, Ii) %>%   # Select columns: state name, local Moran's I p-value, local Moran's I statistic
+  dplyr::arrange(p_value)                      # Sort rows ascending by p-value, so most significant on top
+
+# Display the top 10 states with the lowest p-values (most statistically significant local spatial autocorrelation)
+head(state_pvalues, 10)
+
+```
+
+Only Delta, Edo, and Kogi have significant p-values of 0.001, 0.01, and 0.04 respectively. Therefore, there is spatial autocorrelation in these states. However, only Edo has a positive Ii value, indicating that it is surrounded by states with similar values. The other two, having negative Ii values, are surrounded by states with different incidence rates.
+
+**Lisa** **maps**
+
+```{r}
+shp_joined <- shp_joined %>%    
+  mutate(
+    # Add the local Moran's I statistic (LISA I) for each polygon
+    LISA_I = local_m[, 1],         # Extract the first column of local_m that contains the local Moran's I value
+    
+    # Add the p-value associated with the local Moran's I test
+    LISA_Pval = local_m[, 5],      # Extract the p-value column from local_m to assess statistical significance
+    
+    # Create a categorical variable to identify hotspots, coldspots, or non-significant areas
+    LISA_Cluster = case_when(
+      LISA_I > 0 & LISA_Pval < 0.05 ~ "Hotspot",   # Significant positive spatial autocorrelation (clusters of high values)
+      LISA_I < 0 & LISA_Pval < 0.05 ~ "Coldspot",  # Significant negative spatial autocorrelation (clusters of low values)
+      TRUE ~ "Non-significant"                       # No significant spatial clustering detected
+    )
+  )
+
+# Create a choropleth map showing the spatial clusters (hotspots and coldspots)
+map_lisa <- ggplot(shp_joined) +
+  geom_sf(aes(fill = LISA_Cluster), color = "white", linewidth = 0.2) +   # Draw polygons colored by cluster type with white borders
+  scale_fill_manual(
+    values = c("Hotspot" = "red", "Coldspot" = "blue", "Non-significant" = "gray"),  # Define custom colors for each cluster category
+    name = "Spatial Cluster"                     # Label for the legend
+  ) +
+  labs(title = "Hotspots and Coldspots of Lassa Fever (LISA, 2015-2024)") +  # Descriptive title for the map
+  theme_minimal()                                # Minimal theme for clear visualization
+
+# Display the map
+print(map_lisa)
+
+```
+
+```{r}
+
+# Transform the spatial projection of the dataset to WGS84 (EPSG:4326) geographic coordinate system
+# Leaflet requires data in longitude/latitude degrees (this is the standard coordinate reference system for web maps)
+nga_sf_wgs84 <- st_transform(shp_joined, 4326)
+
+# Create a continuous numeric color palette using the Viridis scheme, mapped to the mean incidence variable
+pal_incidence <- colorNumeric("viridis", domain = nga_sf_wgs84$mean_inc)
+
+# Build the interactive leaflet map object
+leaflet_map <- leaflet(nga_sf_wgs84) %>%
+  addProviderTiles("OpenStreetMap.Mapnik") %>%  # Add OpenStreetMap tile background as base map
+  addPolygons(
+    fillColor = ~pal_incidence(mean_inc),   # Fill polygon colors based on mean incidence, converted via Viridis palette
+    fillOpacity = 0.7,    # Set polygon fill transparency to 70%
+    color = "white",      # Set polygon border color to white for clarity
+    weight = 1,           # Set polygon border thickness
+    popup = ~paste(       # Create popups showing state name and rounded incidence on clicking polygon
+      "<b>", shapeName, "</b><br>",
+      "Incidence: ", round(mean_inc, 2), "/100k<br>"
+    )
+  ) %>%
+  addLegend(
+    pal = pal_incidence,       # Add legend explaining the color palette used
+    values = ~mean_inc,        # Reference values for the legend scale
+    title = "mean_inc"         # Title displayed in the legend
+  )
+
+# Print the constructed interactive leaflet map object to render it
+print(leaflet_map)
+
+```
+
+Ondo and Edo, both having elevated Lassa fever incidences, are geographically close to each other, indicating a spatial clustering of high incidence in neighboring areas within Ondo State, Nigeria. This spatial proximity likely reflects local epidemiological links or shared environmental and social factors influencing disease transmission between these neighboring regions.
+
+**Other types of matrix**
+
+```{r}
+# Transform the spatial projection to UTM zone 32N (EPSG:32632) for metric distances in meters
+nigeria_utm <- st_transform(shp_joined, 32632)
+
+# Extract coordinates of the centroids of the polygons, now in metric UTM projection
+coords <- st_coordinates(st_centroid(nigeria_utm))
+
+## Queen contiguity neighborhood (shared edge or corner)
+nb_queen <- poly2nb(nigeria_utm, queen = TRUE)
+# Create spatial weights based on queen contiguity, standardized by row
+lw_queen <- nb2listw(nb_queen, style = "W", zero.policy = TRUE)
+
+## Rook contiguity neighborhood (shared edge only, no corners)
+nb_rook <- poly2nb(nigeria_utm, queen = FALSE)
+# Create spatial weights based on rook contiguity, standardized by row
+lw_rook <- nb2listw(nb_rook, style = "W", zero.policy = TRUE)
+
+## k-nearest neighbors neighborhood (k=4 nearest neighbors)
+knn_5 <- knearneigh(coords, k = 4)          # Find 4 nearest neighbors for each centroid
+nb_knn5 <- knn2nb(knn_5)                    # Convert neighbors to spatial neighbors list
+lw_knn5 <- nb2listw(nb_knn5, style = "W", zero.policy = TRUE)
+
+## Distance-based neighbors within 120 km radius
+# Distance in meters because of UTM projection; not degrees
+nb_dist200 <- dnearneigh(coords, d1 = 0, d2 = 120000, longlat = FALSE)
+# Create spatial weights from distance neighbors, standardized by row
+lw_dist200 <- nb2listw(nb_dist200, style = "W", zero.policy = TRUE)
+
+```
+
+**Moran test**
+
+```{r}
+# Define a function to calculate Moran's I for a spatial variable with a spatial weights list
+get_moran <- function(listw, var, name) {
+  # Perform Moran's I test using the variable 'var' and spatial weights matrix 'listw'
+  test <- moran.test(var, listw, zero.policy = TRUE)
+  
+  # Return a summary data frame containing
+  # the name of the weight matrix,
+  # the computed Moran's I statistic,
+  # and the p-value of the test
+  data.frame(
+    weight_matrix = name,
+    Moran_I       = unname(test$estimate["Moran I statistic"]),
+    p_value       = test$p.value
+  )
+}
+
+# Compute global Moran's I for the mean incidence variable using different spatial weight matrices, combined into a single data frame
+results_weights <- bind_rows(
+  get_moran(lw_queen,  nigeria_utm$mean_inc, "queen"),
+  get_moran(lw_rook,   nigeria_utm$mean_inc, "rook"),
+  get_moran(lw_knn5,   nigeria_utm$mean_inc, "knn_k5"),
+  get_moran(lw_dist200,nigeria_utm$mean_inc, "dist_200km")
+)
+
+# Display the Moran's I results for comparison among the spatial weight matrices
+print(results_weights)
+
+```
+
+The different spatial weight matrices chosen all indicate significant spatial autocorrelation for the variable studied. However, the level of the autocorrelation coefficient varies depending on the type of spatial weight matrix used, except for the queen and rook contiguity matrices, which provide very similar autocorrelation coefficients. This suggests that the conceptualization of neighborhood (through contiguity or distance/proximity) influences the measured strength of spatial clustering, with adjacency-based matrices (queen and rook) yielding more consistent results in this case.
+
+```{r}
+ggplot(results_weights, aes(x = weight_matrix, y = Moran_I)) +
+  geom_col() +  # Create a vertical bar plot where bar height corresponds to Moran_I value
+  geom_text(aes(label = round(p_value, 3)), vjust = -0.5)
+  # Add text labels above bars showing the p-value rounded to 3 decimal places
+
+```
+
+**Knn**
+
+```{r}
+
+# Calculate global Moran's I test for spatial autocorrelation using k-NN (k=5) weights
+moran_res_lw_knn5 <- spdep::moran.test(nigeria_utm$mean_inc, lw_knn5)
+moran_res_lw_knn5  # Display global Moran's I test results
+
+# Compute local Moran's I (LISA) indices with the same spatial weights
+local_m_lw_knn5 <- spdep::localmoran(nigeria_utm$mean_inc, lw_knn5)
+
+# Securely extract relevant columns from local Moran results into the spatial dataframe
+nigeria_utm$Ii <- local_m_lw_knn5[, "Ii"]         # Local Moran's I value for each spatial unit
+nigeria_utm$Z_Ii <- local_m_lw_knn5[, "Z.Ii"]     # Standardized score for local Moran's I
+nigeria_utm$p_value <- local_m_lw_knn5[, "Pr(z != E(Ii))"]  # p-value for local spatial autocorrelation test
+
+# Extract only attribute table without geometry for easier tabular operations
+state_pvalues <- nigeria_utm %>%
+  sf::st_drop_geometry() %>%                        # Drop geometric spatial information
+  dplyr::select(shapeName, p_value, Ii) %>%         # Keep state name, local p-value, and local Moran's I
+  dplyr::arrange(p_value)                            # Sort ascending by p-value (most significant first)
+
+# Show top 10 states with most significant local spatial autocorrelation
+head(state_pvalues, 10)
+
+```
+
+With k-nearest neighbors set to 5, three states—Edo, Ondo, and Ekiti—show evidence of spatial autocorrelation. However, the Moran's I statistic is positive only for Ondo and Edo, indicating these states have similar incidence values to their 5 nearest neighbors. This positive Moran's I means high incidence areas cluster together locally, reflecting local spatial similarity in Lassa fever cases for Ondo and Edo. Ekiti, while significant, does not show positive autocorrelation, suggesting a different local pattern in incidence compared to its neighbors.
+
+```{r}
+# Add three new columns to the spatial object nigeria_utm to store local Moran's I results (LISA)
+nigeria_utm <- nigeria_utm %>%
+  mutate(
+    LISA_I = local_m_lw_knn5[, 1],    # Local Moran's I value for each region
+    LISA_Pval = local_m_lw_knn5[, 5], # P-value associated with each local Moran's I (significance)
+    
+    # Create a categorical variable indicating the type of spatial cluster
+    LISA_Cluster = case_when(
+      LISA_I > 0 & LISA_Pval < 0.05 ~ "Hotspot",       # Significant cluster of high values (hotspot)
+      LISA_I < 0 & LISA_Pval < 0.05 ~ "Coldspot",      # Significant cluster of low values (coldspot)
+      TRUE ~ "Non-significant"                          # Other areas not significantly clustered
+    )
+  )
+
+# Spatial visualization via chloropleth map highlighting these LISA clusters
+map_lisa <- ggplot(nigeria_utm) +
+  geom_sf(
+    aes(fill = LISA_Cluster),       # Fill polygons based on cluster type
+    color = "white",                # White polygon border color
+    linewidth = 0.2                # Thin border line width
+  ) +
+  scale_fill_manual(
+    values = c("Hotspot" = "red", "Coldspot" = "blue", "Non-significant" = "gray"), # Manual color palette for cluster types
+    name = "Spatial Cluster"       # Legend title
+  ) +
+  labs(title = "Hotspots and Coldspots of Lassa Fever (LISA, 2020)") + # Map title
+  theme_minimal() # Minimal theme for clearer visualization
+
+# Display the map
+print(map_lisa)
+
+```
+
+**Distance-based neighbors : rayon 120 km**
+
+```{r}
+# Transform neighborhood list based on max distance of 200 km into a row-standardized spatial weights list
+lw_dist200 <- nb2listw(nb_dist200, style = "W", zero.policy = TRUE)
+
+# Perform global Moran's I test to check for overall spatial autocorrelation on mean incidence
+moran_res_lw_dist200 <- spdep::moran.test(nigeria_utm$mean_inc, lw_dist200)
+moran_res_lw_dist200  # Display Moran's I value, z-score, and test p-value
+
+# Calculate local Moran's I indices (LISA) to detect significant local clusters based on the 200km distance weights
+local_m_lw_dist200 <- spdep::localmoran(nigeria_utm$mean_inc, lw_dist200)
+
+# Extract relevant columns from LISA results into spatial data object for analysis and mapping
+nigeria_utm$Ii <- local_m_lw_dist200[, "Ii"]         # Local Moran's I per polygon
+nigeria_utm$Z_Ii <- local_m_lw_dist200[, "Z.Ii"]     # Standardized score (z-score)
+nigeria_utm$p_value <- local_m_lw_dist200[, "Pr(z != E(Ii))"]  # Local test p-value
+
+# Extract attribute table only (no geometry) for easier tabular use
+state_pvalues <- nigeria_utm %>%
+  sf::st_drop_geometry() %>%                          # Drop spatial geometry, keep attributes
+  dplyr::select(shapeName, p_value, Ii) %>%           # Select state name, local p-value, and local Moran's I
+  dplyr::arrange(p_value)                              # Sort ascending by p-value (most significant first)
+
+# Display top 10 states with most significant local spatial autocorrelation clusters
+head(state_pvalues, 10)
+
+```
+
+Five states (Edo, Ondo, Osun, Ekiti, and Delta) display spatial autocorrelation in Lassa fever incidence. Among them, only Edo and Ondo have positive Moran's I indices, meaning these states have similar incidence values as their neighbors within a 120 km radius. This indicates that Edo and Ondo form significant clusters of high or similar Lassa fever incidences locally, sharing epidemiological characteristics with their nearby regions.
+
+```{r}
+# Add local Moran's I results (LISA) calculated using the 200 km distance-based spatial weights matrix to the spatial data object
+nigeria_utm <- nigeria_utm %>%
+  mutate(
+    LISA_I = local_m_lw_dist200[, 1],    # Local Moran's I value (LISA statistic) for each polygon
+    LISA_Pval = local_m_lw_dist200[, 5], # Associated p-value indicating significance of local Moran's I
+    # Create a categorical variable to identify local spatial clusters
+    LISA_Cluster = case_when(
+      LISA_I > 0 & LISA_Pval < 0.05 ~ "Hotspot",      # Significant cluster of high values (hotspot)
+      LISA_I < 0 & LISA_Pval < 0.05 ~ "Coldspot",     # Significant cluster of low values (coldspot)
+      TRUE ~ "Non-significant"                         # Areas with no significant clustering
+    )
+  )
+
+# Visualize the spatial clusters detected by LISA using a choropleth map
+map_lisa <- ggplot(nigeria_utm) +
+  geom_sf(aes(fill = LISA_Cluster),     # Fill polygons according to cluster type
+          color = "white",              # Thin white borders around polygons
+          linewidth = 0.2) +
+  scale_fill_manual(
+    values = c("Hotspot" = "red", "Coldspot" = "blue", "Non-significant" = "gray"),  # Manual color palette for clusters
+    name = "Spatial Cluster"          # Legend title
+  ) +
+  labs(title = "Hotspots and Coldspots of Lassa Fever (LISA, 2020)") + # Map title
+  theme_minimal()                    # Minimal theme for clean visualization
+
+# Display the map
+print(map_lisa)
+
+```
+
+```{r}
+library(plm)  # Load plm package for panel data econometrics
+
+# Pooled OLS regression (no fixed or random effects)
+modele_pooling <- plm(Incidence_per_100k ~ BIO1 + BIO4 + BIO12 + BIO15 + Density_per_km2,
+                     data = lassa_data, model = "pooling")
+summary(modele_pooling)  # Summary of pooled OLS model
+
+# Fixed effects model controlling for individual heterogeneity (states)
+modele_fe_0 <- plm(Incidence_per_100k ~ BIO1 + BIO4 + BIO12 + BIO15 + Density_per_km2,
+                   data = lassa_data, model = "within", effect = "individual")
+
+# Fisher (F) test comparing fixed effects model to pooled OLS
+# Tests whether individual effects are jointly significant
+pFtest_result <- pFtest(modele_fe_0, modele_pooling)
+print(pFtest_result)
+
+# Interpretation of Fisher test result
+if (pFtest_result$p.value < 0.05) {
+  cat("Individual fixed effects are statistically significant: use fixed effects model.\n")
+} else {
+  cat("Individual fixed effects are not significant: pooled model is sufficient.\n")
+}
+
+# Random effects model accounting for individual heterogeneity as random
+modele_re <- plm(Incidence_per_100k ~ BIO1 + BIO4 + BIO12 + BIO15 + Density_per_km2,
+                 data = lassa_data, model = "random", effect = "individual")
+summary(modele_re)  # Summary of random effects model
+
+# Hausman test to decide between fixed and random effects
+test_hausman <- phtest(modele_fe_0, modele_re)
+print(test_hausman)
+
+# Interpretation of Hausman test
+if (test_hausman$p.value < 0.05) {
+  cat("Fixed effects preferred (correlation between effects and regressors).\n")
+} else {
+  cat("Random effects preferred (effects independent of regressors).\n")
+}
+
+```
+
+```{r}
+## Verification of spatial autocorrelation using Moran's I test
+## Extract residuals from the random effects model
+resid_0 = residuals(modele_re)
+length(resid_0)  # Check the length of residuals to confirm panel dimensions
+
+## Verify the number of units (N) and time periods (T)
+units <- sort(unique(lassa_data$state))  # Get unique cross-sectional units (states)
+periods <- sort(unique(lassa_data$Year)) # Get unique time periods (years)
+N <- length(units); Tn <- length(periods) # Calculate counts
+cat("N =", N, " T =", Tn, " -> N*T =", N*Tn, "\n")  # Print panel dimensions
+
+################### Creation of queen contiguity neighborhood matrix
+nb_queen <- poly2nb(nigeria_utm, queen = TRUE)  # Define neighbors based on shared border or corner
+
+# Convert neighborhood list into spatial weights list with row-standardization
+lw_queen <- nb2listw(nb_queen, style = "W", zero.policy = TRUE)
+
+### For the full dimension (N*T) x (N*T)
+# Convert spatial weights list to matrix
+W_base_mat_queen_W <- nb2mat(nb_queen, style = "W", zero.policy = TRUE)
+
+# Convert matrix back to spatial weights list for single time period
+listw_single_queen_W <- mat2listw(W_base_mat_queen_W, style = "W", zero.policy = TRUE)
+
+###################
+library(Matrix)
+
+# Construct block diagonal spatial weights matrix for panel data via Kronecker product
+W_panel_mat_queen_W <- kronecker(Diagonal(Tn), as.matrix(W_base_mat_queen_W))   # (N*T) x (N*T) matrix
+
+# Convert block diagonal matrix back to spatial weights list
+listw_panel_queen_W <- mat2listw(as.matrix(W_panel_mat_queen_W), style = "W", zero.policy = TRUE)
+
+### Perform Moran's I test for spatial autocorrelation on residuals using panel spatial weights matrix
+moran.test(resid_0, listw_panel_queen_W)
+
+```
+
+The Moran's I test result with an index value of 0.05 and a p-value of 0.05 indicates a low degree of spatial autocorrelation, which is not statistically significant. Therefore, there is no strong evidence to suggest global spatial dependence in the data residuals.
+
+```{r}
+# Extract residuals from the random effects model
+resid_0 = residuals(modele_re)
+
+# Get the panel indices: 'id' for states and 'year' for time
+id <- index(resid_0)[, 1]
+year <- index(resid_0)[, 2]
+
+# Create a data frame with id, year, and residual values
+resid_0_df <- data.frame(
+  id = id,
+  year = year,
+  resi1 = resid_0
+)
+
+# Calculate mean residual by state, ignoring missing values
+resid_0_mean <- resid_0_df %>%
+  group_by(id) %>%
+  summarise(resid_0_mean = mean(resi1, na.rm = TRUE)) %>%
+  ungroup()
+
+# Print the mean residuals for each state
+print(resid_0_mean)
+
+# Check column names of the spatial polygons data frame 'shp'
+names(shp)
+
+# Convert state identifiers to lowercase to match naming conventions
+resid_0_mean$id <- tolower(resid_0_mean$id)
+shp$shapeName <- tolower(shp$shapeName)
+
+# Check if all state IDs in residual means match the polygon names
+all(resid_0_mean$id %in% shp$shapeName)  # Should return TRUE for a proper merge
+
+# Join average residuals to spatial polygons data frame by matching 'shapeName' with 'id'
+shp <- shp %>%
+  left_join(resid_0_mean, by = c("shapeName" = "id"))
+
+# Access the joined mean residuals column
+shp$resid_0_mean
+
+# Perform local Moran's I (LISA) analysis on residual means using spatial weights matrix
+lisa <- localmoran(shp$resid_0_mean.y, listw_single_queen_W, zero.policy = TRUE)
+
+
+
+```
+
+```{r}
+
+# Calculate local Moran's I (LISA) indices to detect significant local spatial clusters based on 200 km distance weights
+local_m <- localmoran(shp$resid_0_mean.y, listw_single_queen_W, zero.policy = TRUE)
+
+# Conduct global Moran's I test on mean residuals to check overall spatial autocorrelation
+moran.test(as.numeric(shp$resid_0_mean.y), listw_single_queen_W, zero.policy = TRUE)
+
+# Extract key columns from LISA results for spatial data analysis and mapping
+shp$Ii <- local_m[, "Ii"]             # Local Moran's I statistic per spatial unit (state)
+shp$Z_Ii <- local_m[, "Z.Ii"]         # Standardized score (z-score) of local Moran's I
+shp$p_value <- local_m[, "Pr(z != E(Ii))"]  # p-value testing significance of local autocorrelation
+
+# Extract attribute data only (dropping geometry) for easier tabular manipulation
+state_pvalues <- shp %>%
+  sf::st_drop_geometry() %>%
+  dplyr::select(shapeName, p_value, Ii) %>%  # Select state name, LISA p-value, and local Moran's I
+  dplyr::arrange(p_value)                    # Sort states by ascending p-value to identify most significant
+
+# Display the top 10 states with most statistically significant local spatial autocorrelation
+head(state_pvalues, 10)
+
+# Add columns to spatial dataframe for LISA values and categorization of clusters
+shp <- shp %>%
+  mutate(
+    LISA_I = local_m[, 1],    # Local Moran's I index value
+    LISA_Pval = local_m[, 5], # Corresponding p-value indicating significance
+    # Define categorical variable classifying spatial clusters
+    LISA_Cluster = case_when(
+      LISA_I > 0 & LISA_Pval < 0.05 ~ "Hotspot",      # Significant high value clusters (hotspots)
+      LISA_I < 0 & LISA_Pval < 0.05 ~ "Coldspot",     # Significant low value clusters (coldspots)
+      TRUE ~ "Non-significant"                         # No significant local clustering
+    )
+  )
+
+# Create choropleth map to visualize clusters detected by LISA
+map_lisa <- ggplot(shp) +
+  geom_sf(aes(fill = LISA_Cluster),       # Fill polygons according to cluster category
+          color = "white",                # White borders for clarity
+          linewidth = 0.2) +
+  scale_fill_manual(
+    values = c( "Hotspot" = "red", "Coldspot" = "blue", "Non-significant" = "gray"), # Manual color scheme
+    name = "Spatial Cluster"            # Legend title
+  ) +
+  labs(title = "Hotspots and Coldspots of Lassa Fever (LISA) based on the mean residual of each state with k=5") +
+  theme_minimal()                       # Use minimal theme for clean visualization
+
+# Print the map for display
+print(map_lisa)
+
+```
+
+The results indicate that Delta, Edo, Ondo, and Kogi states exhibit spatial autocorrelation. However, the Moran's I index of positive autocorrelation is only significant for Edo and Ondo. These two states are therefore surrounded by neighboring states with similar characteristics, which explains the positive autocorrelation.
+
+The descriptive analysis shows that Lassa fever remains a significant public health issue in Nigeria, with thousands of suspected and confirmed cases reported annually. For example, in 2024, over 1,150 confirmed cases and 190 deaths were reported, predominantly concentrated in southwestern states like Edo and Ondo, which consistently bear the highest burden. The disease exhibits seasonal peaks mainly during the dry season from October to May.
+
+Spatial statistical analyses revealed significant local spatial autocorrelation in incidence residuals, particularly in Edo and Ondo states, which appear as hotspots surrounded by similar high-incidence neighbors. Other states such as Delta and Kogi show some spatial correlation but with weaker statistical confirmation.
+
+The application of Moran's I and local Moran's I (LISA) tests allowed identification of these spatial clusters and heterogeneity, guiding targeted public health interventions. Panel data modeling with random effects sufficiently captured temporal and individual state heterogeneity without needing additional spatially explicit modeling frameworks.
+
+In summary, the spatial analysis supports prioritizing hotspot states for surveillance, resource allocation, and intervention. It also emphasizes the necessity of integrating environmental, socioeconomic, and epidemiological drivers in ongoing surveillance to mitigate the Lassa fever burden effectively in Nigeria
